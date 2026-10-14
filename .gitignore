@@ -1,3 +1,6 @@
 .cecli*
 .brainfile*
 instructions.txt
+.pio/
+.pioenvs/
+.piolibdeps/
