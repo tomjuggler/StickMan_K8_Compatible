@@ -95,8 +95,8 @@ values in `ReceiveIRLRemoteForAttiny.ino` (branch `master`).
 | GRStrobe | `0x18` | green - red strobe |
 | BGStrobe | `0x19` | blue - green strobe |
 | Demo | `0x1A` | slow colour cycle |
-| Next | `0x04` | strobe speed ++ (interval -20 ms, min 5 ms) |
-| Previous | `0x05` | strobe speed -- (interval +20 ms, max 500 ms) |
+| Next | `0x04` | speed ++ while animating, otherwise brightness ++ |
+| Previous | `0x05` | speed -- while animating, otherwise brightness -- |
 | On | `0x06` | start recording a sequence |
 | Off | `0x07` | stop recording / start playback, then LEDs off |
 | Extra1 | `0x1B` | toggle 'flashy' strobe of the current solid colour |
@@ -109,13 +109,74 @@ Startup colour is **blue**, matching `Blue()` in the Attiny `setup()`.
 
 ---
 
+## Chinese 24-key remote
+
+Both remotes work at the same time. The K8 remote uses NEC address `0x00`;
+the Chinese 24-key controller uses the extended address `0xEF00`. The receiver
+dispatches on `(address, command)`, so the overlapping command bytes do not
+collide.
+
+### Control block
+
+| Key | Command | Action |
+|-----|---------|--------|
+| ON | `0x03` | start recording |
+| OFF | `0x02` | stop recording / playback, then LEDs off |
+| BRT+ | `0x00` | speed ++ while animating, otherwise brightness ++ |
+| BRT- | `0x01` | speed -- while animating, otherwise brightness -- |
+| R | `0x04` | solid red |
+| G | `0x05` | solid green |
+| B | `0x06` | solid blue |
+| W | `0x07` | solid white |
+| FLASH | `0x0B` | toggle flashing of the current solid colour |
+| STROBE | `0x0F` | RGB strobe (not specified in the capture notes) |
+| FADE | `0x13` | hue fade |
+| SMOOTH | `0x17` | LEDs off |
+
+### Colour-swatch keys
+
+| # | Button | Command | Action |
+|---|--------|---------|--------|
+| 1 |  | `0x08` | RGB strobe |
+| 2 |  | `0x09` | rainbow |
+| 3 |  | `0x0A` | half strobe (blue/red) |
+| 4 |  | `0x0C` | BG strobe |
+| 5 |  | `0x0D` | GR strobe |
+| 6 |  | `0x0E` | demo |
+| 7 |  | `0x10` | cyan - magenta strobe |
+| 8 |  | `0x11` | magenta - yellow strobe |
+| 9 |  | `0x12` | yellow - cyan strobe |
+| 10 |  | `0x14` | solid yellow |
+| 11 |  | `0x15` | solid cyan |
+| 12 |  | `0x16` | solid magenta |
+
+### Brightness
+
+Eight runtime levels, default level 4 (half), minimum 20:
+
+`{20, 54, 87, 121, 154, 188, 221, 255}`
+
+Brightness changes apply only to a steady colour / off state. While any
+animation (flash, strobe, fade, rainbow, demo) is active, Next/Previous and
+BRT+/BRT- change the animation speed instead.
+
+
+---
+
 ## Recording / playback
 
-Pressing **On** starts recording; each subsequent colour/effect button is stored
-with its timestamp, signal and strobe state (up to 50 events). Pressing
-**Off** stops recording, saves to EEPROM and immediately plays the sequence
-back in real time (the LEDs go dark first, as on the Attiny). Any new button
-press during playback stops it.
+Pressing **On** starts recording. The pattern currently on screen is stored as
+the first event at `t = 0`, so playback starts with exactly what you were
+looking at. Each subsequent colour/effect button is stored with its timestamp,
+signal and flashing state (up to 50 events).
+
+Pressing **Off** stops recording, saves to EEPROM and immediately starts
+playback from that `t = 0` seed — the LEDs are not blanked first. Any new
+button press during playback stops it.
+
+If recording is started while the three-way `Strobeplus` effect is active, the
+selected colour pair is stored as the equivalent two-colour strobe so it still
+appears as the first playback pattern.
 
 Recording is optional: set `-D ENABLE_RECORDING=0` to remove it (and the
 EEPROM writes) entirely.

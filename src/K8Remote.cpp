@@ -12,6 +12,49 @@
 #define NO_LED_FEEDBACK_CODE
 #include <IRremote.hpp>
 
+/*
+ * Chinese 24-key remote (extended NEC address 0xEF00).
+ *
+ * The cheap LED-controller remote sends 24 codes.  Its command bytes overlap
+ * the K8 command values, so dispatch on (address, command) and not on the
+ * command byte alone.  Every entry maps onto an existing K8Signal so the
+ * renderer and the EEPROM record/playback format stay unchanged.
+ */
+struct ChineseKey {
+    uint8_t  cmd;
+    K8Signal sig;
+};
+
+static const ChineseKey cnMap[] = {
+    // Control block
+    {0x00, SIG_NEXT},       // BRT+  (speed when animating, else brightness)
+    {0x01, SIG_PREVIOUS},   // BRT-  (speed when animating, else brightness)
+    {0x02, SIG_OFF},        // OFF
+    {0x03, SIG_ON},         // ON
+    {0x04, SIG_RED},        // R
+    {0x05, SIG_GREEN},      // G
+    {0x06, SIG_BLUE},       // B
+    {0x07, SIG_WHITE},      // W
+    {0x0B, SIG_EXTRA1},     // FLASH (toggle flashing)
+    {0x0F, SIG_RGBSTROBE},  // STROBE (not specified in the capture notes)
+    {0x13, SIG_FADE},       // FADE
+    {0x17, SIG_EXTRA5},     // SMOOTH = LEDs off
+
+    // Captured colour swatches
+    {0x08, SIG_RGBSTROBE},  // 1  rgbstrobe
+    {0x09, SIG_RAINBOW},    // 2  rainbow
+    {0x0A, SIG_HALFSTROBE}, // 3  halfstrobe
+    {0x0C, SIG_BGSTROBE},   // 4  bgstrobe
+    {0x0D, SIG_GRSTROBE},   // 5  grstrobe
+    {0x0E, SIG_DEMO},       // 6  demo
+    {0x10, SIG_EXTRA2},     // 7  cyan - magenta strobe
+    {0x11, SIG_EXTRA3},     // 8  magenta - yellow strobe
+    {0x12, SIG_EXTRA4},     // 9  yellow - cyan strobe
+    {0x14, SIG_YELLOW},     // 10 yellow
+    {0x15, SIG_CYAN},       // 11 cyan
+    {0x16, SIG_MAGENTA},    // 12 magenta
+};
+
 void k8RemoteBegin() {
     // IRremote 4.x disables LED feedback by default, so begin(pin) is enough.
     // On ESP8266 the receiver is sampled from a Timer1 interrupt every 50 us.
@@ -27,17 +70,41 @@ K8Signal k8RemotePoll() {
 
     const IRData& d = IrReceiver.decodedIRData;
 
-    // Only accept complete (non-repeat) NEC frames.
-    if (d.protocol != NEC || (d.flags & IRDATA_FLAGS_IS_REPEAT)) {
+    // Only accept complete (non-repeat) 32-bit NEC-family frames.
+    if ((d.flags & IRDATA_FLAGS_IS_REPEAT) || d.numberOfBits != 32) {
         IrReceiver.resume();
         return SIG_NONE;
     }
 
-    const uint8_t command = (uint8_t)d.command;
+    // K8 uses standard NEC address 0x00; the Chinese remote uses the extended
+    // address 0xEF00.  Some Chinese frames are reported as ONKYO because a
+    // received ~command bit is occasionally corrupted, so do not filter on
+    // protocol - the address is the reliable discriminator.
+    const bool chinese = (d.address == 0xEF00);
+    const uint8_t command = (uint8_t)(d.command & 0xFF);
     IrReceiver.resume(); // ready for the next frame before doing any work
 
-    // Command 0x00 is the K8 remote's "in between" code - the Attiny firmware
-    // ignores it, so we do too.
+    if (chinese) {
+        for (size_t i = 0; i < sizeof(cnMap) / sizeof(cnMap[0]); i++) {
+            if (cnMap[i].cmd == command) {
+#if SERIAL_DEBUG
+                DBG_PRINT(F("[IR] CN cmd=0x"));
+                DBG_PRINT(command, HEX);
+                DBG_PRINT(F(" -> "));
+                DBG_PRINTLN(k8SignalName(cnMap[i].sig));
+#endif
+                return cnMap[i].sig;
+            }
+        }
+#if SERIAL_DEBUG
+        DBG_PRINT(F("[IR] CN cmd=0x"));
+        DBG_PRINT(command, HEX);
+        DBG_PRINTLN(F(" (unmapped)"));
+#endif
+        return SIG_NONE;
+    }
+
+    // K8 remote: match on the NEC command byte only, exactly as before.
     if (command == SIG_NONE) {
         return SIG_NONE;
     }

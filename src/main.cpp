@@ -48,6 +48,44 @@ static bool          ledState       = false;
 static unsigned long previousMillis = 0;
 static unsigned long interval       = 125; // strobe speed, 5..500 ms
 
+// Runtime brightness: 8 levels, default level 4 (half), never below 20.
+// BRT+ / BRT- (Chinese) and Next / Previous (K8) change brightness while a
+// steady colour is shown, and change the animation speed while flashing.
+static const uint8_t brightnessLevels[8] = {20, 54, 87, 121, 154, 188, 221, 255};
+static uint8_t brightnessIndex = 3;   // 0-based -> level 4 = 121
+static uint8_t brightness      = brightnessLevels[3];
+
+static bool isAnimating() {
+    if (flashy || flashThreeWay) return true;
+    const K8ColourEntry* e = k8EntryForSignal(inSignal);
+    if (!e) return false;
+    switch (e->pattern) {
+        case K8_PATTERN_SOLID:
+        case K8_PATTERN_OFF:
+        case K8_PATTERN_ACTION:
+            return false;
+        default:
+            return true;
+    }
+}
+
+static void brightnessStep(int8_t direction) {
+    int next = (int)brightnessIndex + direction;
+    if (next < 0) next = 0;
+    if (next > 7) next = 7;
+    if (next == brightnessIndex) return;
+
+    brightnessIndex = (uint8_t)next;
+    brightness      = brightnessLevels[brightnessIndex];
+    FastLED.setBrightness(brightness);
+    FastLED.show();   // re-latch the current frame at the new brightness
+
+    DBG_PRINT(F("[BRI] level="));
+    DBG_PRINT(brightnessIndex + 1);
+    DBG_PRINT(F(" value="));
+    DBG_PRINTLN(brightness);
+}
+
 // ----------------------------------------------------------------------------
 // EEPROM-backed record / playback (on / off buttons)
 // ----------------------------------------------------------------------------
@@ -111,12 +149,50 @@ static void recordEvent(K8Signal s) {
     recCount++;
 }
 
+// Map the currently selected three-way pair to an equivalent two-colour
+// signal, so the pair on screen can seed a recording.
+static K8Signal pairSignalForOption(uint8_t option) {
+    switch (option) {
+        case 0:  return SIG_STROBEPLUS; // red - blue
+        case 1:  return SIG_BGSTROBE;   // blue - green
+        case 2:  return SIG_GRSTROBE;   // green - red
+        case 3:  return SIG_EXTRA2;     // cyan - magenta
+        case 4:  return SIG_EXTRA3;     // magenta - yellow
+        default: return SIG_EXTRA4;     // yellow - cyan
+    }
+}
+
 static void startRecording() {
-    recCount  = 0;
+    recCount = 0;
+
+    // Seed the recording with whatever is on screen right now at t = 0, so
+    // playback starts with the current pattern instead of a dark gap.
+    uint8_t  seedFlags = 0;
+    K8Signal seedSig   = inSignal;
+
+    if (flashThreeWay) {
+        // strobePlusOptions points at the *next* pair; the active one is -1.
+        uint8_t active = (uint8_t)((strobePlusOptions + strobePlusOptionsMax) %
+                                   (strobePlusOptionsMax + 1));
+        seedSig = pairSignalForOption(active);
+    } else if (flashy) {
+        seedSig   = solidSignal;
+        seedFlags = 1;             // restore the flashing state
+    }
+
+    recEvents[recCount].t     = 0;
+    recEvents[recCount].sig   = (uint8_t)seedSig;
+    recEvents[recCount].flash = seedFlags;
+    recCount++;
+
     recStart  = millis();
     recording = true;
     playing   = false;
-    DBG_PRINTLN(F("[REC] start"));
+
+    DBG_PRINT(F("[REC] start, seed="));
+    DBG_PRINT(k8SignalName(seedSig));
+    if (seedFlags) DBG_PRINT(F(" (flashing)"));
+    DBG_PRINTLN();
 }
 
 static void startPlayback() {
@@ -275,28 +351,40 @@ static void applySignal(K8Signal s) {
             previousMillis = millis();
             break;
 
-        case SIG_NEXT: // strobe speed ++
-            if (interval > 5 + 20) interval -= 20; else interval = 5;
-            DBG_PRINT(F("[SPEED] interval="));
-            DBG_PRINTLN(interval);
+        case SIG_NEXT: // BRT+ / speed +
+            if (isAnimating()) {
+                if (interval > 5 + 20) interval -= 20; else interval = 5;
+                DBG_PRINT(F("[SPEED] interval="));
+                DBG_PRINTLN(interval);
+            } else {
+                brightnessStep(+1);
+            }
             break;
 
-        case SIG_PREVIOUS: // strobe speed --
-            if (interval < 500 - 20) interval += 20; else interval = 500;
-            DBG_PRINT(F("[SPEED] interval="));
-            DBG_PRINTLN(interval);
+        case SIG_PREVIOUS: // BRT- / speed -
+            if (isAnimating()) {
+                if (interval < 500 - 20) interval += 20; else interval = 500;
+                DBG_PRINT(F("[SPEED] interval="));
+                DBG_PRINTLN(interval);
+            } else {
+                brightnessStep(-1);
+            }
             break;
 
         case SIG_ON: // start recording
             startRecording();
             break;
 
-        case SIG_OFF: // stop recording / start playback, then LEDs off
+        case SIG_OFF: // stop recording / start playback
             startPlayback();
-            inSignal      = SIG_EXTRA5; // off pattern until playback kicks in
-            flashy        = false;
-            flashThreeWay = false;
-            k8Clear();
+            // If playback started, the t=0 seed event is applied by
+            // playbackStep() in this same loop.  Do not blank the strip first.
+            if (!playing) {
+                inSignal      = SIG_EXTRA5;
+                flashy        = false;
+                flashThreeWay = false;
+                k8Clear();
+            }
             break;
 
         case SIG_NONE:
@@ -321,7 +409,7 @@ void setup() {
 
     // LED strip
     FastLED.addLeds<LED_TYPE, LED_DATA_PIN, LED_COLOR_ORDER>(leds, NUM_LEDS);
-    FastLED.setBrightness(LED_BRIGHTNESS);
+    FastLED.setBrightness(brightness);
     k8Clear();
 
     // IR receiver
