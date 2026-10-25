@@ -129,7 +129,7 @@ collide.
 | B | `0x06` | solid blue |
 | W | `0x07` | solid white |
 | FLASH | `0x0B` | toggle flashing of the current solid colour |
-| STROBE | `0x0F` | RGB strobe (not specified in the capture notes) |
+| STROBE | `0x0F` | three-way strobe (same as K8 Strobe+) |
 | FADE | `0x13` | hue fade |
 | SMOOTH | `0x17` | LEDs off |
 
